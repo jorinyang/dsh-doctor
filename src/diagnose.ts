@@ -5,11 +5,12 @@
  * @module @jorinyang/dsh-doctor/diagnose
  */
 
+import type { Context } from '@deepseek-ai/cordis'
 import { exec, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import net from 'node:net'
 import http from 'node:http'
 
@@ -86,22 +87,76 @@ function readPackageJson(path: string): Record<string, any> | null {
   }
 }
 
-export async function runDiagnostic(profile: string, port: number): Promise<DiagnosticReport> {
-  const dshHome = resolveDshHome()
-  const profileDir = join(dshHome, 'profiles', profile)
+// Only use the running host for its own profile. DSH_INSTALL_DIR is also
+// exported by the npm CLI and is not by itself evidence of Desktop.
+interface DesktopProfile {
+  name: string
+  dir?: string
+  home?: string
+  installAnchor?: string
+  runtimeVersion?: string
+  startedBundles?: readonly string[]
+}
+
+function desktopModules(anchor?: string): string[] {
+  const fromShell = !process.env.DSH_PROFILE || process.env.DSH_PROFILE === 'desktop'
+  const dir = anchor ? dirname(anchor) : fromShell && process.env.DSH_INSTALL_DIR
+  const local = process.env.LOCALAPPDATA
+  const root = dir || (local && join(local, 'Programs', 'DeepSeek Harness'))
+  if (!root) return []
+  // The launcher uses <runtime>/node_modules/@deepseek-ai/dsh/package.json
+  // as its anchor. A standalone CLI may only know the app or runtime root.
+  const paths = [join(root, 'node_modules'), join(root, 'resources', 'app.asar', 'dsh', 'node_modules')]
+  if (basename(dirname(root)) === '@deepseek-ai') paths.push(dirname(dirname(root)))
+  return paths
+}
+
+function desktopPort(): number | undefined {
+  const url = process.env.DSH_WEB_URL
+  if (!url || (process.env.DSH_PROFILE && process.env.DSH_PROFILE !== 'desktop')) return
+  try {
+    const { protocol, hostname, port } = new URL(url)
+    if (protocol === 'http:' && (hostname === '127.0.0.1' || hostname === 'localhost') && port) return Number(port)
+  } catch { /* No usable local URL; never guess a Desktop port. */ }
+}
+
+/** Resolve the running Desktop profile and listener at call time, after host startup. */
+export function diagnoseInHost(ctx: Context, profile?: string, port?: number, defaultPort = 3080) {
+  const current: DesktopProfile | undefined = ctx.get('profileContext')
+  const target = profile?.trim() || (current?.name === 'desktop' ? 'desktop' : 'web')
+  if (target !== 'desktop') return runDiagnostic(target, port ?? defaultPort)
+  if (current?.name !== target) return runDiagnostic(target, port)
+  return diagnose(target, port ?? ctx.get('webServer')?.port, current)
+}
+
+/** Read-only diagnosis. An unknown dynamic Desktop port is reported as 0. */
+export function runDiagnostic(profile: string, port?: number): Promise<DiagnosticReport> {
+  return diagnose(profile, port)
+}
+
+async function diagnose(profile: string, requestedPort?: number, host?: DesktopProfile): Promise<DiagnosticReport> {
+  const desktop = profile === 'desktop'
+  const port = requestedPort ?? (desktop ? desktopPort() ?? 0 : 3080)
+  const dshHome = host?.home ?? resolveDshHome()
+  const shellDir = desktop && process.env.DSH_PROFILE === profile ? process.env.DSH_PROFILE_DIR : undefined
+  const profileDir = host?.dir ?? shellDir ?? join(dshHome, 'profiles', profile)
   const checks: DiagnosticCheck[] = []
 
   // 1. Environment
-  const nodeVersion = await runVersion('node', ['--version'])
-  const pnpmVersion = await runVersion('pnpm', ['--version'])
-  const dshVersion = await runVersion('dsh', ['--version'])
+  if (desktop) {
+    checks.push({ kind: 'env', status: 'ok', detail: 'Desktop profile' + (host?.runtimeVersion ? ' ' + host.runtimeVersion : '') + ' uses its own runtime; global CLI checks skipped' })
+  } else {
+    const nodeVersion = await runVersion('node', ['--version'])
+    const pnpmVersion = await runVersion('pnpm', ['--version'])
+    const dshVersion = await runVersion('dsh', ['--version'])
 
-  if (nodeVersion) checks.push({ kind: 'env', status: 'ok', detail: 'Node.js ' + nodeVersion })
-  else checks.push({ kind: 'env', status: 'fail', detail: 'Node.js not found in PATH', fixHint: 'Install Node.js >= 20' })
-  if (pnpmVersion) checks.push({ kind: 'env', status: 'ok', detail: 'pnpm ' + pnpmVersion })
-  else checks.push({ kind: 'env', status: 'fail', detail: 'pnpm not found in PATH', fixHint: 'npm install -g pnpm' })
-  if (dshVersion) checks.push({ kind: 'env', status: 'ok', detail: 'DSH ' + dshVersion })
-  else checks.push({ kind: 'env', status: 'fail', detail: 'dsh command unavailable', fixHint: 'npm install -g @deepseek-ai/dsh' })
+    if (nodeVersion) checks.push({ kind: 'env', status: 'ok', detail: 'Node.js ' + nodeVersion })
+    else checks.push({ kind: 'env', status: 'fail', detail: 'Node.js not found in PATH', fixHint: 'Install Node.js >= 20' })
+    if (pnpmVersion) checks.push({ kind: 'env', status: 'ok', detail: 'pnpm ' + pnpmVersion })
+    else checks.push({ kind: 'env', status: 'fail', detail: 'pnpm not found in PATH', fixHint: 'npm install -g pnpm' })
+    if (dshVersion) checks.push({ kind: 'env', status: 'ok', detail: 'DSH ' + dshVersion })
+    else checks.push({ kind: 'env', status: 'fail', detail: 'dsh command unavailable', fixHint: 'npm install -g @deepseek-ai/dsh' })
+  }
 
   // 2. DSH Home
   if (existsSync(dshHome)) {
@@ -124,6 +179,7 @@ export async function runDiagnostic(profile: string, port: number): Promise<Diag
       else checks.push({ kind: 'profile', status: 'fail', detail: 'file missing: ' + f, fixHint: 'Re-run dsh --profile ' + profile + ' to re-init' })
     }
     if (existsSync(join(profileDir, 'node_modules'))) checks.push({ kind: 'profile', status: 'ok', detail: 'node_modules exists' })
+    else if (desktop) checks.push({ kind: 'profile', status: 'warn', detail: 'No profile node_modules; checking Desktop host bundles' })
     else checks.push({ kind: 'profile', status: 'warn', detail: 'node_modules missing', fixHint: 'Run pnpm install in profile dir' })
   } else {
     checks.push({ kind: 'profile', status: 'fail', detail: 'profile dir missing: ' + profileDir, fixHint: 'Run dsh --profile ' + profile + ' to init' })
@@ -154,13 +210,39 @@ export async function runDiagnostic(profile: string, port: number): Promise<Diag
     checks.push({ kind: 'deps', status: 'warn', detail: 'declared bundles: ' + bundles.join(', ') })
     const nm = join(profileDir, 'node_modules')
     const coreBundles = new Set(['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'])
+    const modules = desktop ? desktopModules(host?.installAnchor) : []
+    const hostVisible = modules.some(dir => existsSync(join(dir, '@deepseek-ai')))
     for (const b of bundles) {
-      if (coreBundles.has(b)) {
+      if (desktop && host?.startedBundles?.includes(b)) {
+        checks.push({ kind: 'deps', status: 'ok', detail: 'bundle loaded by Desktop host: ' + b })
+        continue
+      }
+      if (!desktop && coreBundles.has(b)) {
         checks.push({ kind: 'deps', status: 'ok', detail: 'core bundle (provided by global dsh): ' + b })
         continue
       }
-      if (existsSync(join(nm, b))) checks.push({ kind: 'deps', status: 'ok', detail: 'bundle installed: ' + b })
-      else checks.push({ kind: 'deps', status: 'fail', detail: 'bundle missing: ' + b, fixHint: 'Run pnpm install in profile dir' })
+      // Follow DSH's installation-first resolution. A manifest can declare
+      // the same package even when the host supplies the active copy.
+      const installedByHost = modules.some(dir => existsSync(join(dir, b)))
+      const installedLocally = !installedByHost && existsSync(join(nm, b))
+      if (host?.startedBundles && (installedByHost || installedLocally)) {
+        // The running list was checked above. Installed packages can be
+        // skipped at startup, e.g. when unsupported on the current platform.
+        checks.push({ kind: 'deps', status: 'warn', detail: 'Desktop bundle installed but not started: ' + b, fixHint: 'Check list_bundles and Desktop startup diagnostics' })
+      } else if (installedByHost) {
+        checks.push({ kind: 'deps', status: 'ok', detail: 'bundle provided by Desktop host: ' + b })
+      } else if (installedLocally) {
+        checks.push({ kind: 'deps', status: 'ok', detail: 'bundle installed: ' + b })
+      } else if (desktop && b.startsWith('@deepseek-ai/dsh-') && !Object.hasOwn(pkg.dependencies ?? {}, b)) {
+        if (!hostVisible && !host?.startedBundles) {
+          // A standalone Node process may not be able to read Electron's ASAR.
+          checks.push({ kind: 'deps', status: 'warn', detail: 'Desktop bundle unverified: ' + b, fixHint: 'Check list_bundles in the running Desktop host' })
+        } else {
+          checks.push({ kind: 'deps', status: 'fail', detail: 'Desktop bundle missing: ' + b, fixHint: 'Check the Desktop installation and list_bundles' })
+        }
+      } else {
+        checks.push({ kind: 'deps', status: 'fail', detail: 'bundle missing: ' + b, fixHint: 'Run pnpm install in profile dir' })
+      }
     }
     const deps = pkg.dependencies as Record<string, string> | undefined
     if (deps) {
@@ -176,26 +258,39 @@ export async function runDiagnostic(profile: string, port: number): Promise<Diag
   }
 
   // 6. Config mount
-  try {
-    const { stdout } = await execAsync('dsh --profile ' + profile + ' --dump-config', { timeout: 30000 })
-    checks.push({ kind: 'mount', status: 'ok', detail: '--dump-config succeeded' })
-    for (const core of ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']) {
-      if (stdout.includes(core)) checks.push({ kind: 'mount', status: 'ok', detail: 'core bundle mounted: ' + core })
-      else checks.push({ kind: 'mount', status: 'fail', detail: 'core bundle not mounted: ' + core, fixHint: 'Check package.json dsh.profile.bundles' })
+  if (desktop) {
+    checks.push({ kind: 'mount', status: 'ok', detail: 'Desktop manages configuration; CLI --dump-config skipped' })
+  } else {
+    try {
+      const { stdout } = await execAsync('dsh --profile ' + profile + ' --dump-config', { timeout: 30000 })
+      checks.push({ kind: 'mount', status: 'ok', detail: '--dump-config succeeded' })
+      for (const core of ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']) {
+        if (stdout.includes(core)) checks.push({ kind: 'mount', status: 'ok', detail: 'core bundle mounted: ' + core })
+        else checks.push({ kind: 'mount', status: 'fail', detail: 'core bundle not mounted: ' + core, fixHint: 'Check package.json dsh.profile.bundles' })
+      }
+    } catch (err: any) {
+      checks.push({ kind: 'mount', status: 'fail', detail: '--dump-config failed: ' + (err?.message ?? String(err)), fixHint: 'Check cordis.patch.yml and bundle config' })
     }
-  } catch (err: any) {
-    checks.push({ kind: 'mount', status: 'fail', detail: '--dump-config failed: ' + (err?.message ?? String(err)), fixHint: 'Check cordis.patch.yml and bundle config' })
   }
 
-  // 7. Port
-  const portResult = await checkPort(port)
-  if (portResult.free) checks.push({ kind: 'port', status: 'ok', detail: 'port ' + port + ' is free' })
-  else checks.push({ kind: 'port', status: 'warn', detail: portResult.error ?? 'port ' + port + ' in use', fixHint: 'Stop the occupying process or use --port' })
-
-  // 8. Health
-  const health = await checkHealth(port)
-  if (health.ok) checks.push({ kind: 'health', status: 'ok', detail: 'HTTP ' + health.status + ' - DSH web running' })
-  else checks.push({ kind: 'health', status: 'warn', detail: 'no HTTP 200 on port ' + port, fixHint: 'Start DSH: dsh web' })
+  // 7–8. Desktop already owns its listener. Do not bind it or probe 3080 by default.
+  if (desktop && !port) {
+    checks.push({ kind: 'port', status: 'warn', detail: 'Desktop port unknown; HTTP check skipped', fixHint: 'Run dsh_doctor in Desktop or supply its current port' })
+  } else {
+    if (!desktop) {
+      const portResult = await checkPort(port)
+      if (portResult.free) checks.push({ kind: 'port', status: 'ok', detail: 'port ' + port + ' is free' })
+      else checks.push({ kind: 'port', status: 'warn', detail: portResult.error ?? 'port ' + port + ' in use', fixHint: 'Stop the occupying process or use --port' })
+    }
+    const health = await checkHealth(port)
+    if (desktop && health.status === 401) {
+      checks.push({ kind: 'health', status: 'ok', detail: 'HTTP 401 - Desktop listener reachable, authentication required' })
+    } else if (health.ok) {
+      checks.push({ kind: 'health', status: 'ok', detail: 'HTTP ' + health.status + ' - DSH web running' })
+    } else {
+      checks.push({ kind: 'health', status: 'warn', detail: 'no HTTP 200 on port ' + port, fixHint: desktop ? 'Check the current Desktop port' : 'Start DSH: dsh web' })
+    }
+  }
 
   // 9. Disk space (best-effort)
   try {

@@ -15,7 +15,7 @@
  *
  * Options:
  *   --profile <name>   DSH profile (default: web)
- *   --port <number>    web port to check (default: 3080)
+ *   --port <number>    web port to check (web: 3080, Desktop: dynamic)
  *   --scope <level>    repair scope: safe | deps | full (default: safe)
  *   -h, --help         show help
  *   -V, --version      show version
@@ -149,7 +149,7 @@ function runSetup(): void {
 interface CliArgs {
   command: 'diagnose' | 'fix' | 'rollback' | 'setup'
   profile: string
-  port: number
+  port?: number
   scope: RepairScope
   id: string
   list: boolean
@@ -161,7 +161,6 @@ function parseArgs(argv: string[]): CliArgs {
   const args: CliArgs = {
     command: 'diagnose',
     profile: 'web',
-    port: 3080,
     scope: 'safe',
     id: '',
     list: false,
@@ -233,7 +232,7 @@ ${c.bold}Commands:${c.reset}
 
 ${c.bold}Options:${c.reset}
   --profile <name>        DSH profile to inspect (default: web)
-  --port <number>         Web port to check (default: 3080)
+  --port <number>         Web port to check (web: 3080, Desktop: dynamic)
   --scope <level>         Repair scope: safe | deps | full (default: safe)
   --id <id>               Journal id for rollback (default: most recent)
   --list                  List journals instead of rolling back
@@ -258,7 +257,7 @@ ${c.bold}Examples:${c.reset}
 // ── Renderers ──────────────────────────────────────────────
 function renderDiagnostic(value: Awaited<ReturnType<typeof runDiagnostic>>): void {
   console.log()
-  console.log(c.bold + 'DSH Diagnostic Report' + c.reset + c.dim + '  (profile: ' + value.profile + ', port: ' + value.port + ')' + c.reset)
+  console.log(c.bold + 'DSH Diagnostic Report' + c.reset + c.dim + '  (profile: ' + value.profile + ', port: ' + (value.port || 'dynamic') + ')' + c.reset)
   console.log(c.dim + 'DSH home: ' + value.dshHome + c.reset)
   console.log()
   for (const ch of value.checks) {
@@ -361,7 +360,7 @@ async function main(): Promise<void> {
       renderDiagnostic(report)
       process.exit(report.failCount > 0 ? 1 : 0)
     } else if (args.command === 'fix') {
-      const report = await runRepair(args.profile, args.port, args.scope)
+      const report = await runRepair(args.profile, args.port ?? 3080, args.scope)
       renderRepair(report)
       process.exit(report.failedCount > 0 ? 1 : 0)
     } else {

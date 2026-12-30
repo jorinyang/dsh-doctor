@@ -149,11 +149,19 @@ DSH home: ~/.dsh
 | 选项 | 说明 | 默认 |
 |------|------|------|
 | `--profile <name>` | DSH profile 名称 | `web` |
-| `--port <number>` | Web 端口 | `3080` |
+| `--port <number>` | Web 端口 | Web 为 `3080`，Desktop 诊断使用动态端口 |
 | `--scope <level>` | safe / deps / full | `safe` |
 | `--id <id>` | 回滚目标 journal id | 最近一次 |
 | `-h, --help` | 帮助 | |
 | `-V, --version` | 版本 | |
+
+### Desktop 诊断
+
+在 Desktop 中直接调用 `dsh_doctor` 或运行时的 `diagnose()` 即可检查当前 Desktop profile。命令行请用 `dsh-doctor diagnose --profile desktop`。诊断会核对已启动的 bundle、profile 与宿主安装目录，跳过全局 CLI 及 `--dump-config`。独立 CLI 若无法读取 Electron 的 ASAR，会提示核实宿主 bundle。缺少 profile 依赖或链接损坏仍会报错。
+
+工具读取宿主实际端口。独立 CLI 可读取指向本机的 `DSH_WEB_URL`，也可用 `--port` 指定当前端口。端口未知时跳过 HTTP 检查，报告中以 `0` 表示。Desktop 返回 HTTP 401 表明服务可达且需要认证。
+
+**修复仍默认使用 `web`。** 要修复 Desktop，请明确传入 `profile: "desktop"` 或 `--profile desktop`。Desktop 的 `full` 修复跳过进程清理。
 
 ### 修复范围（scope）
 

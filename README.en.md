@@ -149,11 +149,19 @@ DSH home: ~/.dsh
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--profile <name>` | DSH profile name | `web` |
-| `--port <number>` | Web port | `3080` |
+| `--port <number>` | Web port | `3080` for web, dynamic for Desktop diagnosis |
 | `--scope <level>` | safe / deps / full | `safe` |
 | `--id <id>` | Journal id to roll back | most recent |
 | `-h, --help` | Help | |
 | `-V, --version` | Version | |
+
+### Desktop diagnostics
+
+Inside Desktop, `dsh_doctor` and the runtime service's `diagnose()` inspect the active Desktop profile by default. From the CLI, run `dsh-doctor diagnose --profile desktop`. Diagnostics check started bundles and the profile and host installation directories, skipping global CLI checks and `--dump-config`. If standalone Node cannot inspect Electron's ASAR, verify the reported host bundles in Desktop. Missing profile dependencies and broken links still fail.
+
+The tool reads the live listener port. The CLI accepts a loopback `DSH_WEB_URL` or an explicit `--port`. An unknown port skips HTTP checks and appears as `0` in the report. HTTP 401 indicates that the Desktop listener is reachable and requires authentication.
+
+**Repairs still default to `web`.** Specify `profile: "desktop"` or `--profile desktop` explicitly to repair Desktop. Desktop skips process cleanup even at `full` scope.
 
 ### Repair scopes
 

@@ -48,7 +48,7 @@ export const Config: z<Config> = z.object({
  * @param ctx - registrant context.
  */
 export function apply(ctx: Context, config: Config): void {
-  ctx.tools.register(doctorTool())
+  ctx.tools.register(doctorTool(ctx))
   ctx.tools.register(doctorFixTool())
   ctx.tools.register(doctorRollbackTool())
   installRuntime(ctx, config)

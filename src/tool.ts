@@ -5,8 +5,9 @@
  * @module @jorinyang/dsh-doctor/tool
  */
 
+import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { runDiagnostic } from './diagnose.ts'
+import { diagnoseInHost } from './diagnose.ts'
 import { runRepair, type RepairScope } from './repair.ts'
 import { listJournals, rollbackJournal } from './journal.ts'
 
@@ -40,13 +41,13 @@ const ROLLBACK_DESCRIPTION =
   + 'Call with no id to roll back the most recent journal, or pass the journalId returned by '
   + 'dsh_doctor_fix. Use dsh_doctor_rollback with action=list to see all journals first.'
 
-export function doctorTool(): ToolDefinition {
+export function doctorTool(ctx: Context): ToolDefinition {
   return defineTool({
     name: DOCTOR_TOOL_NAME,
     description: DIAGNOSE_DESCRIPTION,
     parameters: {
-      profile: { type: 'string', description: 'DSH profile to inspect. Defaults to "web".' },
-      port: { type: 'integer', description: 'Web port to check. Defaults to 3080.' },
+      profile: { type: 'string', description: 'DSH profile to inspect. Defaults to desktop in Desktop, web elsewhere.' },
+      port: { type: 'integer', description: 'Web port to check. Defaults to the live Desktop port or 3080 for web.' },
     },
     output: {
       schema: {
@@ -80,7 +81,7 @@ export function doctorTool(): ToolDefinition {
     },
     isConcurrencySafe: () => true,
     async execute(args, _exec) {
-      return await runDiagnostic(args.profile?.trim() || 'web', args.port ?? 3080)
+      return await diagnoseInHost(ctx, args.profile, args.port)
     },
     presentCall: () => ({ card: 'generic', title: 'Diagnose DSH', kind: 'other' }),
   })
@@ -91,7 +92,7 @@ export function doctorFixTool(): ToolDefinition {
     name: DOCTOR_FIX_TOOL_NAME,
     description: FIX_DESCRIPTION,
     parameters: {
-      profile: { type: 'string', description: 'DSH profile to repair. Defaults to "web".' },
+      profile: { type: 'string', description: 'Repair defaults to web even inside Desktop. Specify desktop explicitly for a Desktop repair.' },
       port: { type: 'integer', description: 'Web port used for the health guard. Defaults to 3080.' },
       scope: {
         type: 'string',
@@ -215,7 +216,7 @@ export function doctorRollbackTool(): ToolDefinition {
 
 function renderDiagnostic(value: any): string {
   const lines: string[] = []
-  lines.push('DSH diagnostic report (profile: ' + value.profile + ', port: ' + value.port + ')')
+  lines.push('DSH diagnostic report (profile: ' + value.profile + ', port: ' + (value.port || 'dynamic') + ')')
   lines.push('DSH home: ' + value.dshHome)
   lines.push('')
   for (const c of value.checks) {
