@@ -153,7 +153,9 @@ export async function runRepair(profile: string, port: number, scope: RepairScop
   }
 
   // ── Full: process cleanup (skip if DSH healthy) ───────────
-  if (scope === 'full') {
+  if (scope === 'full' && profile === 'desktop') {
+    actions.push({ kind: 'process', status: 'skipped', detail: 'Desktop owns its dynamic listener and process lifecycle; skipping process cleanup' })
+  } else if (scope === 'full') {
     actions.push({ kind: 'process', status: 'info', detail: 'process cleanup requested (scope full)' })
     const healthy = await checkHealth(port)
     if (healthy) {

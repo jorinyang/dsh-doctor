@@ -7,12 +7,6 @@ declare const DOCTOR_FIX_TOOL_NAME = "dsh_doctor_fix";
 declare const DOCTOR_ROLLBACK_TOOL_NAME = "dsh_doctor_rollback";
 //#endregion
 //#region src/diagnose.d.ts
-/**
- * dsh-doctor diagnosis engine: read-only checks returning a structured report.
- * All checks are read-only; the tool returns fix hints rather than mutating state.
- *
- * @module @jorinyang/dsh-doctor/diagnose
- */
 interface DiagnosticCheck {
   kind: string;
   status: 'ok' | 'fail' | 'warn';
@@ -29,7 +23,8 @@ interface DiagnosticReport {
   warnCount: number;
   summary: string;
 }
-declare function runDiagnostic(profile: string, port: number): Promise<DiagnosticReport>;
+/** Read-only diagnosis. An unknown dynamic Desktop port is reported as 0. */
+declare function runDiagnostic(profile: string, port?: number): Promise<DiagnosticReport>;
 //#endregion
 //#region src/repair.d.ts
 /**

@@ -15,7 +15,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { runDiagnostic } from './diagnose.ts'
+import { diagnoseInHost, type runDiagnostic } from './diagnose.ts'
 import { runRepair, type RepairScope } from './repair.ts'
 import { listJournals, rollbackJournal, type RollbackResult } from './journal.ts'
 
@@ -69,7 +69,7 @@ export function installRuntime(ctx: Context, config: DoctorConfig): void {
   ctx.effect(() => {
     // ── Service: provide the stable dsh-doctor API ─────────
     const api: DoctorService = {
-      diagnose: (profile, port) => runDiagnostic(profile?.trim() || 'web', port ?? config.defaultPort),
+      diagnose: (profile, port) => diagnoseInHost(ctx, profile, port, config.defaultPort),
       repair: (profile, port, scope) => runRepair(profile?.trim() || 'web', port ?? config.defaultPort, scope ?? 'safe'),
       rollback: (id) => {
         if (id) return rollbackJournal(id)
